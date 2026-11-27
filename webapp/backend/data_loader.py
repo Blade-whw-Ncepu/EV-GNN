@@ -143,6 +143,8 @@ def _load_snapshot(device: DeviceInfo) -> RealData | None:
         _logger.warning("read snapshot %s failed: %s", EVAL_SNAPSHOT_PATH, exc)
         return None
 
+    if not isinstance(snap, dict):
+        return None
     ts = datetime.now(timezone.utc).isoformat()
     try:
         sim_len = int(snap.get("simulation_length", SIMULATION_LENGTH))
@@ -165,6 +167,9 @@ def _load_snapshot(device: DeviceInfo) -> RealData | None:
             return None
 
         ts_data = snap.get("timeseries", {})
+        meta = snap.get("meta")
+        if not isinstance(meta, dict):
+            meta = {}
         steps = ts_data.get("steps", list(range(sim_len)))
         price = [float(x) for x in ts_data.get("price", [])]
         power = {k: [float(v) for v in vs]
@@ -185,11 +190,14 @@ def _load_snapshot(device: DeviceInfo) -> RealData | None:
             arbitrage_profit=round(float(snap.get("arbitrage_profit", 0.0)), 2),
             device=device, demo_mode=False,
             data_source=f"snapshot({EVAL_SNAPSHOT_PATH.name})",
+            evaluation_device=meta.get("device"),
+            evaluation_episodes=meta.get("eval_episodes"),
             strategies=strategies, ts=ts,
         )
         timeseries = TimeseriesResponse(
             steps=steps, price=price, power=power,
             transformer_load=tload, soc_mean=soc,
+            setpoint_kw=meta.get("setpoint_kw_ep0"),
             graph=graph, demo_mode=False, ts=ts,
         )
         actions_data = snap.get("actions", [])

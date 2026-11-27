@@ -1,11 +1,12 @@
-"""Redis(华为云 DCS) 缓存封装；未配置时降级为进程内 LRU dict。"""
+"""Cache dashboard data in Redis, with short-lived process memory as a fallback."""
 from __future__ import annotations
 
 import logging
 import threading
 import time
 from collections import OrderedDict
-from typing import Any
+
+import redis
 
 from .config import REDIS_URL, redis_enabled
 
@@ -13,58 +14,56 @@ _logger = logging.getLogger("webapp.cache")
 _local_lock = threading.Lock()
 _local_store: OrderedDict[str, tuple[float, str]] = OrderedDict()
 _LOCAL_MAX = 256
-
-try:
-    import redis  # type: ignore
-    _REDIS_LIB = True
-except Exception:
-    _REDIS_LIB = False
-
 _redis_client = None
 
 
 def _client():
     global _redis_client
-    if _redis_client is not None:
-        return _redis_client
-    if not _REDIS_LIB:
-        raise RuntimeError("redis 库未安装")
-    _redis_client = redis.from_url(REDIS_URL, decode_responses=True)  # type: ignore
+    if _redis_client is None:
+        _redis_client = redis.from_url(
+            REDIS_URL, decode_responses=True, socket_connect_timeout=2, socket_timeout=2,
+        )
     return _redis_client
 
 
-def get(key: str) -> str | None:
+def redis_available() -> bool:
+    if not redis_enabled():
+        return False
     try:
-        if redis_enabled():
-            return _client().get(key)
-    except Exception as exc:
-        _logger.warning("redis get failed, fallback local: %s", exc)
+        return bool(_client().ping())
+    except (redis.RedisError, OSError, ValueError):
+        return False
+
+
+def read(key: str) -> tuple[str | None, str]:
+    if redis_enabled():
+        try:
+            return _client().get(key), "redis"
+        except (redis.RedisError, OSError, ValueError) as exc:
+            _logger.warning("Redis GET failed (%s); using memory", type(exc).__name__)
     with _local_lock:
-        if key in _local_store:
-            exp, val = _local_store.pop(key)
-            if exp > time.time():
-                _local_store[key] = (exp, val)
-                return val
-        return None
+        item = _local_store.pop(key, None)
+        if item is not None and item[0] > time.monotonic():
+            _local_store[key] = item
+            return item[1], "memory"
+        return None, "memory"
+
+
+def get(key: str) -> str | None:
+    return read(key)[0]
 
 
 def setex(key: str, ttl: int, value: str) -> None:
-    try:
-        if redis_enabled():
+    if ttl <= 0:
+        return
+    if redis_enabled():
+        try:
             _client().setex(key, ttl, value)
             return
-    except Exception as exc:
-        _logger.warning("redis setex failed, fallback local: %s", exc)
+        except (redis.RedisError, OSError, ValueError) as exc:
+            _logger.warning("Redis SETEX failed (%s); using memory", type(exc).__name__)
     with _local_lock:
-        _local_store[key] = (time.time() + ttl, value)
+        _local_store[key] = (time.monotonic() + ttl, value)
         _local_store.move_to_end(key)
         while len(_local_store) > _LOCAL_MAX:
             _local_store.popitem(last=False)
-
-
-def status() -> dict[str, Any]:
-    return {
-        "redis_enabled": redis_enabled(),
-        "redis_lib": _REDIS_LIB,
-        "fallback": "local-lru" if not redis_enabled() else "redis",
-    }

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>智充图驭 — EV 智能充电调度云平台驾驶舱</title>
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script src="/static/vendor/echarts.min.js"></script>
 <style>
   :root {
     --bg: #050914;
@@ -286,7 +286,7 @@
       <div class="brand-sub">
         <span class="tech-tag">Ascend CANN + TorchNPU</span>
         <span class="tech-tag">EV2Gym 1.0.0 · 25CS / 3TR</span>
-        <span class="tech-tag">华为云 CodeArts · ECS / RDS / Redis</span>
+        <span class="tech-tag">充电调度驾驶舱</span>
       </div>
     </div>
   </div>
@@ -339,7 +339,7 @@
   <div class="mid-row">
     <div class="panel">
       <div class="panel-hd">
-        <h2>EV2Gym 动态异构图拓扑</h2>
+        <h2>EV2Gym 异构图骨架</h2>
         <div class="seg" id="graph-layout-seg">
           <button class="active" onclick="setGraphLayout('radial', this)">环形分层</button>
           <button onclick="setGraphLayout('force', this)">力导向</button>
@@ -390,7 +390,7 @@
 
     <div class="panel">
       <div class="panel-hd">
-        <h2>实时调度动作日志</h2>
+        <h2>调度动作回放</h2>
         <div class="seg" id="log-filter-seg">
           <button class="active" onclick="setLogFilter('all', this)">全部</button>
           <button onclick="setLogFilter('track', this)">跟踪设定点</button>
@@ -402,7 +402,7 @@
 
     <div class="panel diag">
       <div class="panel-hd">
-        <h2>AI 调度诊断摘要 (MaaS 预留)</h2>
+        <h2>华为云 MaaS 调度诊断</h2>
       </div>
       <div class="diag-presets">
         <button class="preset-btn" onclick="presetDiag('分析 15:00-19:00 晚高峰跟踪误差与配变负载裕度')">分析晚高峰裕度</button>
@@ -411,15 +411,15 @@
       </div>
       <textarea id="diag-input" placeholder="输入调度关注点，或点击上方快捷分析模板..."></textarea>
       <div class="diag-actions">
-        <button class="btn-primary" onclick="runDiagnosis()">请求 AI 诊断</button>
-        <span class="diag-meta" id="diag-backend">backend: standby</span>
+        <button id="diag-submit" class="btn-primary" onclick="runDiagnosis()">请求 AI 诊断</button>
+        <span class="diag-meta" id="diag-backend">就绪</span>
       </div>
-      <div class="diag-out" id="diag-out">点击「请求 AI 诊断」验证 `/api/dashboard/diagnosis` 接口链路；待 11 月 27 日算力券到账后接入华为云 MaaS 大模型推理。</div>
+      <div class="diag-out" id="diag-out">选择关注点，模型将结合当前快照的功率、电价和配变负载曲线生成建议。</div>
     </div>
   </div>
 </main>
 
-<footer>智充图驭 · EV-GNN × EV2Gym × Ascend 910 NPU · 华北电力大学「衡曜」团队 · 华为云码道 (CodeArts) 协同构建</footer>
+<footer>智充图驭 · EV-GNN × EV2Gym × Ascend 910 NPU · 华北电力大学「衡曜」团队</footer>
 
 <script>
 const API = '/api';
@@ -460,14 +460,14 @@ async function getJSON(url) {
 function setBadges(sum) {
   const dev = sum.device || {};
   const db = $('badge-device');
-  db.innerHTML = `<span class="dot pulse"></span>推理设备: ${esc(dev.label || dev.type || 'CPU')}`;
+  db.innerHTML = `<span class="dot pulse"></span>Web 运行设备: ${esc(dev.label || dev.type || 'CPU')}`;
   db.className = 'pill ' + (dev.npu_available ? 'npu' : 'cpu');
 
   const mb = $('badge-mode');
-  mb.textContent = sum.demo_mode ? '模式: 合成演示' : '模式: 昇腾真机实测';
+  mb.textContent = sum.demo_mode ? '合成演示' : (sum.data_source.startsWith('snapshot(') ? '评估快照回放' : '评估汇总 · 示意曲线');
   mb.className = 'pill ' + (sum.demo_mode ? 'demo' : 'real');
 
-  $('badge-source').textContent = esc(sum.data_source || '--');
+  $('badge-source').textContent = sum.data_source || '--';
   $('badge-time').textContent = sum.ts ? new Date(sum.ts).toLocaleTimeString('zh-CN') : '--';
 }
 
@@ -818,25 +818,39 @@ function presetDiag(text) {
 }
 
 async function runDiagnosis() {
-  const text = $('diag-input').value || '';
+  const button = $('diag-submit');
+  if (button.disabled) return;
+  const text = $('diag-input').value.trim();
   const out = $('diag-out');
-  out.innerHTML = '<span style="color:#22d3ee">正在向后端诊断接口发起推理请求...</span>';
+  const status = $('diag-backend');
+  button.disabled = true;
+  status.textContent = '请求中';
+  out.textContent = '正在分析快照曲线…';
   try {
     const r = await fetch(API + '/dashboard/diagnosis', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
     });
     const d = await r.json();
-    $('diag-backend').textContent = `backend: ${d.backend || 'ok'} @ ${new Date(d.ts).toLocaleTimeString('zh-CN')}`;
-    const risks = (d.risk_points || []).map(x => `<li>${esc(x)}</li>`).join('');
+    if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : `请求参数无效（HTTP ${r.status}）`);
+    status.textContent = `${d.model} · ${r.headers.get('X-Cache-Backend')} ${r.headers.get('X-Cache')} · ${r.headers.get('X-Store-Backend')}`;
+    const risks = d.risk_points.map(x => `<li>${esc(x)}</li>`).join('');
+    const e = d.evidence;
+    const recordUrl = API + '/dashboard/diagnosis/' + encodeURIComponent(d.record_id);
     out.innerHTML = `
+      <div><span class="diag-tag">曲线核对</span>${esc(e.steps)} 步 · 峰值 ${fmt(e.peak_power_mw * 1000, 1)} kW（第 ${esc(e.peak_step)} 步）· 最高负载率 ${fmt(e.peak_load_pct)}%</div>
       <div><span class="diag-tag">诊断摘要</span>${esc(d.summary)}</div>
-      <div style="margin-top:6px"><span class="diag-tag">关注风险</span><ul>${risks}</ul></div>
-      <div><span class="diag-tag">调度建议</span>${esc(d.suggestion)}</div>`;
-  } catch (e) {
-    out.innerHTML = `<span style="color:#fb7185">请求失败: ${esc(e.message)}</span>`;
+      <div><span class="diag-tag">关注风险</span><ul>${risks}</ul></div>
+      <div><span class="diag-tag">调度建议</span>${esc(d.suggestion)}</div>
+      <a href="${recordUrl}" target="_blank" rel="noopener" style="color:#67e8f9">查看本次保存的诊断记录</a>`;
+  } catch (error) {
+    status.textContent = '未生成诊断';
+    out.textContent = error.message;
+  } finally {
+    button.disabled = false;
   }
 }
+
 
 async function init() {
   try {

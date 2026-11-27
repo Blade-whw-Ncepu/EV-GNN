@@ -1,3 +1,15 @@
+# 智充图驭
+
+华北电力大学充电调度项目，基于上游 EV-GNN 和 EV2Gym，包含昇腾 NPU 适配及 Web 调度驾驶舱。驾驶舱可直接回放随仓库提供的 25 桩评估快照，配置云端凭据后可调用华为云 MaaS、RDS MySQL 和 DCS Redis。
+
+- [驾驶舱安装、使用与接口](webapp/README.md)
+- [华为云部署、测量与演示](deploy/huaweicloud/README.md)
+- [驾驶舱实拍与本地验收记录](screenshot/README.md)
+- [昇腾训练依赖和运行说明](README_ASCEND.md)
+- [MIT 开源许可证](LICENSE)
+
+以下保留上游 EV-GNN 的研究说明、结果与引用。
+
 # EV-GNN: Scalable Reinforcement Learning for Dynamic Electric Vehicle Charging Optimization Using Graph Neural Networks: 
 
 The  **Paper** can be found at: [link](https://www.nature.com/articles/s44172-025-00457-8).

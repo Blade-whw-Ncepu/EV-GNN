@@ -33,6 +33,8 @@ class SummaryResponse(BaseModel):
     device: DeviceInfo
     demo_mode: bool
     data_source: str
+    evaluation_device: str | None = None
+    evaluation_episodes: int | None = None
     strategies: list[StrategyStat]
     ts: str
 
@@ -61,6 +63,7 @@ class TimeseriesResponse(BaseModel):
     power: dict[str, list[float]]
     transformer_load: dict[str, list[float]]
     soc_mean: dict[str, list[float]]
+    setpoint_kw: list[float] | None = None
     graph: HeteroGraph
     demo_mode: bool
     ts: str
@@ -80,11 +83,30 @@ class ActionsResponse(BaseModel):
     ts: str
 
 
-class DiagnosisResponse(BaseModel):
-    summary: str
-    risk_points: list[str]
-    suggestion: str
-    backend: str = "placeholder"
+class DiagnosisRequest(BaseModel):
+    text: str = Field(default="", max_length=500)
+
+
+class DiagnosisText(BaseModel):
+    summary: str = Field(min_length=1, max_length=2400)
+    risk_points: list[str] = Field(max_length=8)
+    suggestion: str = Field(min_length=1, max_length=2400)
+
+
+class CurveEvidence(BaseModel):
+    steps: int
+    peak_step: int
+    peak_power_mw: float
+    peak_load_step: int
+    peak_load_pct: float
+    overload_steps: int
+
+
+class DiagnosisResponse(DiagnosisText):
+    backend: Literal["maas"]
+    model: str
+    record_id: str
+    evidence: CurveEvidence
     ts: str
 
 

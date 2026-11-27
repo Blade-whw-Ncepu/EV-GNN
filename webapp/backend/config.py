@@ -42,6 +42,13 @@ MYSQL_CONFIG = {
 }
 
 REDIS_URL: str | None = os.environ.get("REDIS_URL")
+MYSQL_SSL_CA = os.environ.get("MYSQL_SSL_CA")
+MAAS_ENDPOINT = os.environ.get("MAAS_ENDPOINT", "").strip()
+MAAS_MODEL = os.environ.get("MAAS_MODEL", "").strip()
+MAAS_API_KEY = os.environ.get("MAAS_API_KEY", "").strip()
+MAAS_TIMEOUT = float(os.environ.get("MAAS_TIMEOUT_SECONDS", "45"))
+MAAS_REQUESTS_PER_MINUTE = int(os.environ.get("MAAS_REQUESTS_PER_MINUTE", "6"))
+CACHE_TTL_DIAGNOSIS = int(os.environ.get("WEBAPP_CACHE_TTL_DIAGNOSIS", "300"))
 
 DEVICE_FORCE: str | None = os.environ.get("WEBAPP_DEVICE_FORCE")
 
@@ -50,7 +57,7 @@ CACHE_TTL_TIMESERIES = int(os.environ.get("WEBAPP_CACHE_TTL_TIMESERIES", "60"))
 
 
 def mysql_enabled() -> bool:
-    return bool(MYSQL_CONFIG["host"] and MYSQL_CONFIG["user"])
+    return bool(MYSQL_CONFIG["host"] or MYSQL_CONFIG["user"] or MYSQL_CONFIG["password"])
 
 
 def redis_enabled() -> bool:

@@ -1,88 +1,82 @@
-"""MySQL(华为云 RDS) 连接封装；未配置时降级为本地 SQLite。
-
-仅用标准库 sqlite3 + 可选 pymysql，避免硬依赖。webapp 自身不强制安装 pymysql。
-"""
+"""Store diagnosis records in the configured MySQL database or, offline, in SQLite."""
 from __future__ import annotations
 
-import logging
 import sqlite3
 import threading
-from typing import Any
+from contextlib import closing
 
-from .config import MYSQL_CONFIG, LOCAL_DB_PATH, mysql_enabled
+import pymysql
 
-_logger = logging.getLogger("webapp.db")
+from .config import LOCAL_DB_PATH, MYSQL_CONFIG, MYSQL_SSL_CA, mysql_enabled
+
 _local_lock = threading.Lock()
 _local_conn: sqlite3.Connection | None = None
 
-try:
-    import pymysql  # type: ignore
-    _PYMYSQL = True
-except Exception:
-    _PYMYSQL = False
+
+class StorageUnavailable(RuntimeError):
+    pass
+
+
+def backend_name() -> str:
+    return "mysql" if mysql_enabled() else "sqlite"
 
 
 def _sqlite_conn() -> sqlite3.Connection:
     global _local_conn
     if _local_conn is None:
-        _local_conn = sqlite3.connect(str(LOCAL_DB_PATH), check_same_thread=False)
-        _local_conn.execute(
-            "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, ts TEXT)"
-        )
-        _local_conn.commit()
-        _logger.info("sqlite fallback at %s", LOCAL_DB_PATH)
+        conn = sqlite3.connect(str(LOCAL_DB_PATH), check_same_thread=False)
+        conn.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, ts TEXT)")
+        conn.commit()
+        _local_conn = conn
     return _local_conn
 
 
 def _mysql_conn():
-    if not _PYMYSQL:
-        raise RuntimeError("pymysql 未安装，请 pip install pymysql 或配置 MYSQL_*")
+    if not MYSQL_CONFIG["host"] or not MYSQL_CONFIG["user"]:
+        raise pymysql.OperationalError("MySQL requires both MYSQL_HOST and MYSQL_USER")
+    tls = {"ssl_ca": MYSQL_SSL_CA, "ssl_verify_cert": True, "ssl_verify_identity": True} if MYSQL_SSL_CA else {}
     return pymysql.connect(
-        host=MYSQL_CONFIG["host"], port=MYSQL_CONFIG["port"],
-        user=MYSQL_CONFIG["user"], password=MYSQL_CONFIG["password"],
-        database=MYSQL_CONFIG["db"], charset="utf8mb4",
-        autocommit=True,
+        **MYSQL_CONFIG, charset="utf8mb4", autocommit=True,
+        connect_timeout=3, read_timeout=4, write_timeout=4, **tls,
     )
 
 
 def put(key: str, value: str, ts: str) -> None:
     try:
         if mysql_enabled():
-            conn = _mysql_conn()
-            with conn.cursor() as cur:
-                cur.execute(
-                    "REPLACE INTO kv(k, v, ts) VALUES(%s,%s,%s)", (key, value, ts))
-            conn.close()
-            return
-    except Exception as exc:
-        _logger.warning("mysql put failed, fallback sqlite: %s", exc)
-    with _local_lock:
-        c = _sqlite_conn()
-        c.execute("REPLACE INTO kv(k, v, ts) VALUES(?,?,?)", (key, value, ts))
-        c.commit()
+            with closing(_mysql_conn()) as conn, conn.cursor() as cursor:
+                cursor.execute(
+                    "INSERT INTO kv(k,v,ts) VALUES(%s,%s,%s) "
+                    "ON DUPLICATE KEY UPDATE v=%s,ts=%s", (key, value, ts, value, ts),
+                )
+        else:
+            with _local_lock:
+                conn = _sqlite_conn()
+                with conn:
+                    conn.execute("INSERT OR REPLACE INTO kv(k,v,ts) VALUES(?,?,?)", (key, value, ts))
+    except (pymysql.MySQLError, sqlite3.Error, OSError) as exc:
+        raise StorageUnavailable("诊断记录保存失败，请检查存储连接和 kv 表。") from exc
 
 
 def get(key: str) -> str | None:
     try:
         if mysql_enabled():
-            conn = _mysql_conn()
-            with conn.cursor() as cur:
-                cur.execute("SELECT v FROM kv WHERE k=%s", (key,))
-                row = cur.fetchone()
-            conn.close()
-            return row[0] if row else None
-    except Exception as exc:
-        _logger.warning("mysql get failed, fallback sqlite: %s", exc)
-    with _local_lock:
-        c = _sqlite_conn()
-        row = c.execute("SELECT v FROM kv WHERE k=?", (key,)).fetchone()
+            with closing(_mysql_conn()) as conn, conn.cursor() as cursor:
+                cursor.execute("SELECT v FROM kv WHERE k=%s", (key,))
+                row = cursor.fetchone()
+        else:
+            with _local_lock:
+                row = _sqlite_conn().execute("SELECT v FROM kv WHERE k=?", (key,)).fetchone()
         return row[0] if row else None
+    except (pymysql.MySQLError, sqlite3.Error, OSError) as exc:
+        raise StorageUnavailable("诊断记录读取失败，请检查存储连接和 kv 表。") from exc
 
 
-def status() -> dict[str, Any]:
-    return {
-        "mysql_enabled": mysql_enabled(),
-        "mysql_driver": _PYMYSQL,
-        "fallback": "sqlite" if not mysql_enabled() else "mysql",
-        "local_db": str(LOCAL_DB_PATH),
-    }
+def mysql_available() -> bool:
+    if not mysql_enabled():
+        return False
+    try:
+        get("evgnn:health")
+        return True
+    except StorageUnavailable:
+        return False

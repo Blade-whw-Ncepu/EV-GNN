@@ -15,3 +15,8 @@ venv/
 .vscode/
 .idea/
 *.swp
+
+# Deployment outputs can include credentials and Terraform state
+.auto-deploy/
+.env.*
+!.env.example

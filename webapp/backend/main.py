@@ -14,17 +14,20 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
+from time import perf_counter
+from uuid import UUID, uuid4
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cache, db
+from . import cache, config, db, maas
 from .config import CACHE_TTL_SUMMARY, CACHE_TTL_TIMESERIES
 from .device_probe import probe_device
 from .schemas import (
     HealthResponse, SummaryResponse, TimeseriesResponse, ActionsResponse,
-    DiagnosisResponse,
+    DiagnosisRequest, DiagnosisResponse,
 )
 from .data_loader import load_real_data
 from .demo_data import build_demo
@@ -61,14 +64,14 @@ def _load_bundle():
 
 
 @app.get("/api/health", response_model=HealthResponse)
-async def health():
+def health():
     device = probe_device()
     return HealthResponse(
         status="ok",
         device=device,
         demo_mode=not _has_real_data(),
-        mysql=db.status()["mysql_enabled"],
-        redis=cache.status()["redis_enabled"],
+        mysql=db.mysql_available(),
+        redis=cache.redis_available(),
         ts=_now(),
     )
 
@@ -79,7 +82,7 @@ def _has_real_data() -> bool:
 
 
 @app.get("/api/dashboard/summary", response_model=SummaryResponse)
-async def dashboard_summary():
+def dashboard_summary():
     cached = cache.get("summary")
     if cached:
         return JSONResponse(content=json.loads(cached))
@@ -90,7 +93,7 @@ async def dashboard_summary():
 
 
 @app.get("/api/dashboard/timeseries", response_model=TimeseriesResponse)
-async def dashboard_timeseries():
+def dashboard_timeseries():
     cached = cache.get("timeseries")
     if cached:
         return JSONResponse(content=json.loads(cached))
@@ -102,7 +105,7 @@ async def dashboard_timeseries():
 
 
 @app.get("/api/dashboard/actions", response_model=ActionsResponse)
-async def dashboard_actions():
+def dashboard_actions():
     cached = cache.get("actions")
     if cached:
         return JSONResponse(content=json.loads(cached))
@@ -113,24 +116,58 @@ async def dashboard_actions():
     return actions
 
 
+# The ECS launcher uses one worker. Serialize identical requests until the record is durable.
+_diagnosis_locks = [Lock() for _ in range(32)]
+
+
+@app.exception_handler(db.StorageUnavailable)
+async def storage_error(request: Request, exc: db.StorageUnavailable):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
 @app.post("/api/dashboard/diagnosis", response_model=DiagnosisResponse)
-async def dashboard_diagnosis(req: Request):
-    """AI 调度诊断摘要预留接口。当前返回占位摘要，待接入华为云 MaaS。"""
-    try:
-        body = await req.json()
-    except Exception:
-        body = {}
-    user_text = str(body.get("text", ""))[:500]
-    return DiagnosisResponse(
-        summary=f"已收到诊断请求（{len(user_text)} 字）。当前为占位实现，待接入华为云 MaaS 大模型推理服务。",
-        risk_points=[
-            "配变越限风险（待 MaaS 分析实时负载曲线）",
-            "用户充电满意度与电费套利权衡（待 MaaS 多目标推理）",
-        ],
-        suggestion="建议接入华为云 MaaS 后，将本接口改为转发至推理端点，输入 112 步功率/电价/配变负载序列，输出结构化调度建议。",
-        backend="placeholder",
-        ts=_now(),
-    )
+def dashboard_diagnosis(response: Response, payload: DiagnosisRequest | None = None):
+    if not maas.configured():
+        raise HTTPException(503, "尚未配置华为云 MaaS。请在服务端设置 HTTPS 调用地址、模型名和密钥。")
+    summary, curves, _, _ = _load_bundle()
+    context, evidence = maas.build_context(summary, curves)
+    focus = payload.text.strip() if payload else ""
+    digest = maas.cache_digest(context, focus)
+    cache_key = "evgnn:diagnosis:v1:" + digest
+    with _diagnosis_locks[int(digest[:2], 16) % len(_diagnosis_locks)]:
+        started = perf_counter()
+        cached_id, cache_backend = cache.read(cache_key)
+        cache_ms = (perf_counter() - started) * 1000
+        response.headers["X-Cache-Backend"] = cache_backend
+        response.headers["X-Store-Backend"] = db.backend_name()
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Server-Timing"] = f"cache;dur={cache_ms:.3f}"
+        if cached_id:
+            saved = db.get("diagnosis:" + cached_id)
+            if saved:
+                response.headers["X-Cache"] = "HIT"
+                return DiagnosisResponse.model_validate_json(saved)
+        result = maas.diagnose(context, focus)
+        record = DiagnosisResponse(
+            **result.model_dump(), backend="maas", model=config.MAAS_MODEL,
+            record_id=str(uuid4()), evidence=evidence, ts=_now(),
+        )
+        db.put("diagnosis:" + record.record_id, record.model_dump_json(), record.ts)
+        cache.setex(cache_key, config.CACHE_TTL_DIAGNOSIS, record.record_id)
+        response.headers["X-Cache"] = "MISS"
+        return record
+
+
+@app.get("/api/dashboard/diagnosis/{record_id}", response_model=DiagnosisResponse)
+def read_diagnosis(record_id: UUID, response: Response):
+    started = perf_counter()
+    value = db.get("diagnosis:" + str(record_id))
+    response.headers["Server-Timing"] = f"storage;dur={(perf_counter() - started) * 1000:.3f}"
+    response.headers["X-Store-Backend"] = db.backend_name()
+    response.headers["Cache-Control"] = "no-store"
+    if value is None:
+        raise HTTPException(404, "找不到这条诊断记录。")
+    return DiagnosisResponse.model_validate_json(value)
 
 
 if _FRONTEND_DIR.exists():
@@ -149,6 +186,6 @@ async def index():
 async def _startup():
     device = probe_device()
     _logger.info("device: %s (%s)", device.type, device.label)
-    _logger.info("db: %s", db.status())
-    _logger.info("cache: %s", cache.status())
+    _logger.info("diagnosis storage: %s; Redis configured: %s; MaaS configured: %s",
+                 db.backend_name(), config.redis_enabled(), maas.configured())
     _logger.info("frontend dir: %s (exists=%s)", _FRONTEND_DIR, _FRONTEND_DIR.exists())

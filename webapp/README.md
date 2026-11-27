@@ -1,87 +1,66 @@
-# 智充图驭 — Web 驾驶舱
+# 智充图驭调度驾驶舱
 
-大规模电动汽车智能充电调度云平台可视化大盘。基于华为云应用交付架构，FastAPI 后端 + 单页前端，零构建、零 torch 依赖，本地与 ECS 均可一键启动。
+驾驶舱回放 EV2Gym 评估快照，比较充电策略，并可把同一组曲线交给华为云 MaaS 生成运维建议。FastAPI 同时提供页面和接口。部署驾驶舱只需 Python 3.10–3.12。ECharts 5.5.1 随项目提供，车站端的浏览器无需外网 CDN。
 
-## 快速启动
+## 启动
+
+在仓库根目录执行。Windows PowerShell 可直接使用虚拟环境内的 Python。
+
+```powershell
+cd webapp
+py -3.11 -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python -m uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+Linux 与 AI 开发者空间可使用以下命令。
 
 ```bash
 cd webapp
-pip install -r requirements.txt
-bash run.sh                 # 默认 8000 端口
-# 或
-bash run.sh 9000
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+bash run.sh 8000
 ```
 
-浏览器打开 `http://localhost:8000`。
+浏览器打开 `http://127.0.0.1:8000` 查看驾驶舱，`/docs` 可试用接口。开发者空间的云端终端可直接请求 `http://127.0.0.1:8000/api/health`。首页快照、图表和本地测试可独立运行。首次调用模型需要后端的 MaaS 配置。
 
-## 环境变量
+## 数据与操作
 
-| 变量 | 说明 | 默认 |
-|---|---|---|
-| `WEBAPP_PORT` | 监听端口 | 8000 |
-| `EVGNN_REPO_ROOT` | 仓库根目录（用于读取 saved_models/results 与设备探测） | 自动推断为 webapp 上级目录 |
-| `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DB` | 华为云 RDS MySQL；未配置则降级本地 SQLite | 未配置 |
-| `REDIS_URL` | 华为云 DCS Redis；未配置则降级进程内 LRU | 未配置 |
-| `WEBAPP_DEVICE_FORCE` | 强制设备标识（npu:0 / cpu），调试用 | 自动探测 |
+首页有三个策略。切换图表和表格可比较跟踪误差、服务车辆及满意度，拖动时间窗口可比较同一步的功率。点击诊断快捷按钮或输入关注点提交，页面显示模型名、缓存命中状态和存储类型。点击「查看本次保存的诊断记录」可按 ID 读取已返回的结果。服务运行设备显示当前 Web 进程探测的设备，历史评估设备可在快照元数据查看。
 
-## 接口
+仓库随附 `data/eval_snapshot.json`，对应 `PublicPST.yaml` 的 25 桩场景和 `SAC_NPU_1.5k_best`。当前曲线步号为 0 至 111。快照省略 `graph`，读取时后端补出 25 桩拓扑骨架。保留这一结构即可通过加载校验。默认先读快照，其次尝试训练评估汇总；纯演示数据和只有汇总统计的示意曲线均不能触发实测诊断。
 
-- `GET /api/health` — 华为云探活
-- `GET /api/dashboard/summary` — 顶部 KPI 与策略对比
-- `GET /api/dashboard/timeseries` — 112 步功率/电价/配变负载曲线 + 异构图
-- `GET /api/dashboard/actions` — 实时调度动作日志
-- `POST /api/dashboard/diagnosis` — AI 调度诊断摘要（预留，待接入华为云 MaaS）
+诊断输入包含当前快照三种策略的功率（MW）、电价（元/kWh）、聚合配变负载率和策略汇总，有设定值时一并传入。负载率 1.0 表示 100%。每次响应附服务器按原序列计算的峰值和步号，能直接对照图表。聚合曲线不能定位单台配变故障。
 
-## 数据模式
+## 后端环境
 
-- 优先读取 `webapp/data/eval_snapshot.json`（最高优先级，`demo_mode=false`）。
-- 其次读取仓库 `saved_models/` 与 `results/` 真实评估产物（`demo_mode=false`）。
-- 缺失时自动回退为与 EV2Gym 112 步仿真对齐的结构化演示数据（`demo_mode=true`，前端显式标注「演示」）。
+将 `.env.example` 复制为 `.env` 用于本地，部署时从源码目录外的私有环境文件注入。复制模板时保留已填默认值。凭据只向后端进程提供。
 
-## 一键接入实测结果
+| 变量 | 用途 |
+|---|---|
+| `MAAS_ENDPOINT` | MaaS 控制台选中已开通的文本模型，复制其完整 HTTPS 对话地址，包含 `/chat/completions`。 |
+| `MAAS_MODEL`、`MAAS_API_KEY` | 对应区域调用示例的模型 ID 和密钥。凭据或模型配置缺失时接口返回 503。 |
+| `MAAS_TIMEOUT_SECONDS`、`MAAS_REQUESTS_PER_MINUTE` | 默认超时 45 秒。单工作进程每分钟最多 6 次新的模型调用，缓存命中不占用此额度。 |
+| `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DB`、`MYSQL_USER`、`MYSQL_PASSWORD` | 已建业务库及其应用账号。默认库 evgnn、端口 3306。先执行 `sql/schema.sql`。 |
+| `MYSQL_SSL_CA` | 服务器上的 RDS CA 文件路径。启用证书校验时使用与证书匹配的内网主机名。 |
+| `REDIS_URL` | DCS 的私网连接地址。按控制台选用 `redis://` 或 `rediss://`，口令特殊字符按 URL 编码。私有 CA 可通过 redis-py 支持的 `ssl_ca_certs` URI 参数配置。 |
+| `WEBAPP_CACHE_TTL_SUMMARY`、`WEBAPP_CACHE_TTL_TIMESERIES`、`WEBAPP_CACHE_TTL_DIAGNOSIS` | 默认依次为 30、60、300 秒。 |
+| `WEBAPP_PORT`、`EVGNN_REPO_ROOT` | 启动脚本端口和训练产物所在目录。默认端口 8000。 |
 
-将昇腾 NPU（或 CPU）上跑完的评估结果写入 `webapp/data/eval_snapshot.json`，重启服务即自动以实测数据驱动大盘（`demo_mode=false`）。字段示例：
+无 MySQL 配置时诊断结果保存在 `webapp/local.db`。已配置 MySQL 时写入失败会返回 503。无 Redis 或 Redis 暂时无法访问时，响应头会标明使用进程内缓存。模型错误、限流或超时均有独立状态，前端只展示成功保存的模型回答。
 
-```json
-{
-  "online_evs": 88,
-  "total_power_mw": 0.412,
-  "grid_load_mw": 0.433,
-  "transformer_overload_rate": 0.0268,
-  "arbitrage_profit": 1284.5,
-  "simulation_length": 112,
-  "strategies": [
-    {"name": "unordered", "label": "无序充电", "total_cost": 9421.3, "violation_rate": 0.125,
-     "ev_served": 82, "user_satisfaction": 0.721, "tracking_error": 0.312, "transformer_overload": 1.84, "is_gnn": false},
-    {"name": "rule",      "label": "规则控制", "total_cost": 8102.7, "violation_rate": 0.054,
-     "ev_served": 85, "user_satisfaction": 0.858, "tracking_error": 0.183, "transformer_overload": 0.62, "is_gnn": false},
-    {"name": "gnn",       "label": "EV-GNN(Ascend NPU)", "total_cost": 7136.8, "violation_rate": 0.018,
-     "ev_served": 88, "user_satisfaction": 0.932, "tracking_error": 0.069, "transformer_overload": 0.21, "is_gnn": true}
-  ],
-  "timeseries": {
-    "steps": [0, 1, 2, "...", 111],
-    "price": [0.35, 0.35, "...", 1.25],
-    "power":          {"unordered": [0.51, "..."], "rule": [0.43, "..."], "gnn": [0.39, "..."]},
-    "transformer_load": {"unordered": [0.85, "..."], "rule": [0.72, "..."], "gnn": [0.65, "..."]},
-    "soc_mean":       {"unordered": [0.31, "..."], "rule": [0.38, "..."], "gnn": [0.42, "..."]}
-  },
-  "actions": [
-    {"step": 0, "cs_id": 3, "ev_id": 1, "action_kw": 22.0, "reason": "谷时满功率充电"},
-    {"step": 48, "cs_id": 7, "ev_id": 2, "action_kw": -11.0, "reason": "峰时反向放电"}
-  ]
-}
-```
+## 公网部署与验收
 
-`graph` 字段可省略，缺省时由演示数据生成器补齐异构图骨架。
+华为云操作、CodeArts 留证和镜像同步见 [云上交付说明](../deploy/huaweicloud/README.md)。
 
-## 华为云部署
+| 接口 | 响应内容 |
+|---|---|
+| `GET /api/health` | 当前设备、`demo_mode`、MySQL 表读取和 Redis PING 的实际结果。Web 存活状态独立于可选服务。 |
+| `GET /api/dashboard/summary`、`/api/dashboard/timeseries`、`/api/dashboard/actions` | 策略、曲线和动作回放。 |
+| `POST /api/dashboard/diagnosis` | 请求体如 `{"text":"核对 GNN 峰值和配变裕度"}`。成功时返回诊断文字、模型名、曲线证据、时间和记录 ID。 |
+| `GET /api/dashboard/diagnosis/{record_id}` | 按随机生成的 UUID 读取已保存的结果。 |
 
-```bash
-# ECS 上
-export MYSQL_HOST=xxx.mysql.rds.huaweicloud.com
-export MYSQL_USER=evgnn MYSQL_PASSWORD=xxx MYSQL_DB=evgnn
-export REDIS_URL=redis://xxx.dcs.huaweicloud.com:6379/0
-bash run.sh
-```
+激活 Web 环境后，运行 `python -m unittest discover -s tests -v` 做本地回归。测试使用隔离的临时数据库和模型协议替身。云端实测使用 `scripts/verify_cloud.py`，运行方法及测量口径见云上交付说明。
 
-未配置云实例时自动降级为本地 SQLite + 内存 LRU，零报错启动。
+ECharts 发行版及第三方授权文件位于 `frontend/vendor/`。项目保留上游 EV-GNN 的 MIT 许可证和论文引用。
