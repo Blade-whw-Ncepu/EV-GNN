@@ -23,6 +23,16 @@ terraform init -backend=false -input=false -lockfile=readonly
 terraform validate -no-color
 ```
 
+如北京四 AI Shell 使用 Linux ARM64 且内置镜像缺少 1.101.0，将离线补丁 `zhichong-arm64-fix.zip` 上传到 `/workspace`，在同一终端执行：
+
+```bash
+cd /workspace
+python3 -m zipfile -e zhichong-arm64-fix.zip .
+bash zhichong-arm64-fix/validate-arm64.sh /workspace/zhichong-beijing4/beijing4-demo
+```
+
+补丁附带发行方的原始 ZIP，脚本先按原锁文件和固定 SHA-256 验证该 ZIP，再从项目专用镜像补充 ARM64 内容校验值。已有 AMD64 校验值保留。脚本随后用只读锁文件初始化，并运行静态校验。留存排错材料时，可以同时保留旧镜像报错和修复后的校验日志。
+
 保存最后的校验结果或首条完整错误，记录 Terraform 和华为云 provider 版本。配置声明 6 个托管资源，即 VPC、子网、RDS 安全组、MySQL 入站规则、RDS 实例和 DCS 实例。另有一个子网查询。最终变更清单要以账号里的 `terraform plan` 为准。
 
 ## 确认费用后再部署

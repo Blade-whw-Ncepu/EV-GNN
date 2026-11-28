@@ -5,6 +5,7 @@ provider "registry.terraform.io/huaweicloud/huaweicloud" {
   version     = "1.101.0"
   constraints = "1.101.0"
   hashes = [
+    "h1:ht3dgS4VuX1PcgbZ39d6f1UU4wsn02etw1qhYpGAFW4=",
     "h1:y0szy5ciQYe1foNhCxIEzlvJyCInANbaplYVYSuLBHY=",
     "zh:0a486033eaa3a5cc8b6d81dc5588be5cae11690db8029b16b874896c8b74b6ec",
     "zh:35d5f3adbfc8c396c38b25f4faa20e337e474cb5ff2abf557141b574a6348fb0",
