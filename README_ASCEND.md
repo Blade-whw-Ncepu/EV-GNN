@@ -96,3 +96,36 @@ AscendGCNConv[有向非对称]     fwd=0.000e+00  grad=0.000e+00   PASS
 - **`npu-smi` 不存在**：容器里常见，不影响，`torch.npu` 判定为准。
 - **gymnasium 打印 "obs 不是 numpy array"**：观测本来就是 PyG `Data`，无害。
 - **`pkg_resources is deprecated`**：ev2gym 1.0.0 老代码，已锁 `setuptools<81`，无害。
+
+## 8. 真机评测与基准脚本（`benchmarks/`）
+
+| 文件 | 说明 |
+| --- | --- |
+| `bench_npu_vs_cpu.py` | 跨规模 NPU/CPU 基准脚本（263 行），同一命令复现三档规模对比 |
+| `README.md` | 脚本用法与 11-24 实测口径 |
+| `ascend_eval_25cs.json` | Ascend 910 真机评测原始输出（PublicPST 25 桩，25,347 字节，含 `config`/`device`/`strategies`/`timeseries_ep0`） |
+| `eval_snapshot_25cs.json` | 由上述原件派生的前端快照，`meta.source = "ascend_eval_25cs.json"` |
+
+```bash
+# 不占 NPU 的引用表（11-24 Ascend 910 真机三次规模实测）
+python benchmarks/bench_npu_vs_cpu.py --reference
+
+# 自己复跑（需要本机有 npu:0）
+python benchmarks/bench_npu_vs_cpu.py --scales 25,100,500 --devices npu:0,cpu
+```
+
+三个规模的本机实测（`--reference` 原样输出）：25 桩稳态 0.93x / 宿主机 user 核时 11.6x；100 桩 1.40x / 16.6x；500 桩 2.02x / 22.6x。规模越大，NPU 相对优势越明显。
+
+口径说明：`webapp/data/eval_snapshot.json` 是给前端用的派生快照，评测原件在 `benchmarks/ascend_eval_25cs.json`，两者都在仓库内，可直接核对。
+
+## 9. 3D 数字孪生前端（断网可用）
+
+- `webapp/frontend/index.html`：2,345 行（`wc -l` 口径；末行无换行时计 2,344 行），three.js r160 + `UnrealBloomPass` 辉光。
+- `webapp/frontend/vendor/three/`：14 个文件（`three.module.js` 本体 + 13 个 addons/依赖），`importmap` 已从 CDN 切到本地 `/static/vendor/three/`，答辩现场断网也能渲染 3D。
+- `webapp/frontend/vendor/echarts.min.js`：图表本地化，页面优先用本地，失败才回退 CDN。
+- `/static` 由 `webapp/backend/main.py` 挂载 `frontend/` 目录；页面用到的五个端点为 `/`、`/api/health`、`/api/dashboard/summary`、`/api/dashboard/timeseries`、`/api/dashboard/actions`、`POST /api/dashboard/diagnosis`（请求体 `{text}`，≤500 字，与前端 `.slice(0,500)` 一致）。
+
+```bash
+cd webapp && bash run.sh      # 或 uvicorn backend.main:app --port 8000
+# 浏览器打开 http://127.0.0.1:8000/ 即为 3D 驾驶舱
+```
