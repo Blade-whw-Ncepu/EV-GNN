@@ -643,6 +643,10 @@ function applyTimeseries(t) {
   if (t.soc_mean && t.soc_mean.gnn) state.ts.soc = t.soc_mean.gnn;
   if (t.graph && t.graph.nodes && t.graph.nodes.length) state.graph = t.graph;
 }
+function npuIsLive() {
+  return !!(state.backendInfo && state.backendInfo.device && state.backendInfo.device.npu_available);
+}
+
 function setDeviceBadge(dev) {
   const el = $('badge-dev');
   if (!el) return;
@@ -677,7 +681,9 @@ async function probeBackend() {
     if (h && h.demo_mode) {
       $('badge-cloud').innerHTML = '<span class="dot warn"></span>FastAPI 演示模式';
     } else {
-      $('badge-cloud').innerHTML = '<span class="dot"></span>华为云 ECS + 昇腾实测';
+      $('badge-cloud').innerHTML = npuIsLive()
+        ? '<span class="dot"></span>华为云 ECS + 昇腾实测'
+        : '<span class="dot"></span>策略源: 昇腾910实测快照 · Web节点: 华为云ECS';
     }
     $('badge-db').textContent = `MySQL:${h.mysql ? '✓' : '○'} · Redis:${h.redis ? '✓' : '○'}`;
     refreshStrategyUI();
@@ -994,7 +1000,7 @@ function buildCoreStation() {
   labelRefs.core = { div, update: () => {
     const mw = currentPower();
     div.querySelector('.l1').textContent = '昇腾 910 · 主控站';
-    div.querySelector('.l2').textContent = `${mw.toFixed(3)} MW · NPU 在线`;
+    div.querySelector('.l2').textContent = `${mw.toFixed(3)} MW · ${npuIsLive() ? 'NPU 在线' : '实测快照'}`;
   } };
 }
 
@@ -1729,7 +1735,7 @@ function updateInspector(meta) {
     ];
   } else if (meta.kind === 'core') {
     title = '昇腾 910 智算与储能主控站';
-    tag = 'NPU 在线';
+    tag = npuIsLive() ? 'NPU 在线' : '实测快照';
     const dev = state.backendInfo && state.backendInfo.device;
     rows = [
       ['算力单元', 'Ascend 910 (npu:0)'],
